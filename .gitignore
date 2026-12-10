@@ -1,0 +1,7 @@
+.env
+.venv/
+__pycache__/
+*.pyc
+# Raw simulation runs are large; summaries are committed instead.
+results/runs/
+!results/.gitkeep

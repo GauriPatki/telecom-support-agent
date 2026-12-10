@@ -1,0 +1,26 @@
+[project]
+name = "telecom-support-agent"
+version = "0.1.0"
+description = "A LangGraph tech-support agent evaluated on the tau2-bench telecom domain"
+requires-python = ">=3.12,<3.13"
+dependencies = [
+    "tau2",
+    "python-dotenv>=1.0.0",
+    "pandas>=2.2",
+    "numpy>=1.24",
+]
+
+[tool.uv.sources]
+# tau2-bench is cloned next to this folder (see README). Editable install keeps
+# its data/ folder (tasks, policies, databases) where tau2 expects it.
+tau2 = { path = "../tau2-bench", editable = true }
+
+[build-system]
+requires = ["hatchling"]
+build-backend = "hatchling.build"
+
+[tool.hatch.build.targets.wheel]
+packages = ["src/support_agent"]
+
+[dependency-groups]
+dev = ["pytest>=8.0"]

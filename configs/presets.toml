@@ -1,0 +1,44 @@
+# Model presets for scripts/run_eval.py.
+#
+# Rule for every comparison in this project: keep the USER SIMULATOR fixed.
+# Only the agent side changes between runs, so a score difference is the
+# agent's doing and not the simulated customer's.
+#
+# Model strings use LiteLLM format: "<provider>/<model>".
+
+# No network, no API key. The model replies are canned, so every task fails.
+# Use it only to check that the plumbing works.
+[mock_offline]
+description = "Offline plumbing check: canned replies, reward is always 0"
+agent_llm = "openai/gpt-4o-mini"
+agent_llm_args = { mock_response = "Could you check your status bar and tell me what it shows?" }
+user_llm = "openai/gpt-4o-mini"
+user_llm_args = { mock_response = "It shows full signal now, thanks. ###STOP###" }
+needs_env = []
+dummy_env = { OPENAI_API_KEY = "sk-offline-dummy" }
+
+# Local model through Ollama. Free and unlimited but slow on a CPU-only laptop
+# and too weak for real numbers. Use for 1-2 task debugging runs.
+# num_ctx matters: telecom prompts are ~10k tokens and Ollama's default
+# context window is smaller, which silently truncates the policy.
+[ollama_debug]
+description = "Local Ollama model for debugging single tasks"
+agent_llm = "ollama_chat/qwen2.5:3b"
+agent_llm_args = { temperature = 0.0, num_ctx = 16384 }
+user_llm = "ollama_chat/qwen2.5:3b"
+user_llm_args = { temperature = 0.0, num_ctx = 16384 }
+needs_env = []
+
+# The main preset: Gemini free tier. Agent and user simulator use different
+# models so each draws on its own daily quota.
+# Temperature is left at Gemini 3's default (1.0): Google advises against
+# lowering it for Gemini 3 models. Run-to-run variation is what pass^k measures.
+[gemini_free]
+description = "Gemini free tier: 3.1 Flash-Lite agent, 3.5 Flash-Lite user simulator"
+agent_llm = "gemini/gemini-3.1-flash-lite"
+agent_llm_args = {}
+user_llm = "gemini/gemini-3.5-flash-lite"
+user_llm_args = {}
+needs_env = ["GEMINI_API_KEY"]
+# Free tier: both models 15 requests/minute, 500/day (AI Studio, 9 Dec 2026)
+rpm = { "gemini/gemini-3.1-flash-lite" = 15, "gemini/gemini-3.5-flash-lite" = 15 }
