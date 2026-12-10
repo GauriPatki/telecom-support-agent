@@ -8,6 +8,7 @@ dependencies = [
     "python-dotenv>=1.0.0",
     "pandas>=2.2",
     "numpy>=1.24",
+    "langgraph>=1.0",
 ]
 
 [tool.uv.sources]

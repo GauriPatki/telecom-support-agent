@@ -14,6 +14,7 @@ def make_df(rows):
     base = {"duration_s": 1.0, "agent_cost": None, "user_cost": None,
             "n_agent_tool_calls": 1, "n_user_tool_calls": 1, "transferred": False,
             "transfer_expected": False, "action_recall": 1.0, "persona": "None",
+            "agent_llm_calls": 1, "guard_events": {},
             "n_subtasks": 1}
     return pd.DataFrame([{**base, **r} for r in rows])
 

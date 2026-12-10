@@ -91,6 +91,22 @@ def _args_match(action, got: dict) -> bool:
     return all(got.get(k) == action.arguments.get(k) for k in keys)
 
 
+def _agent_meta(messages) -> tuple[int, dict]:
+    """LLM calls made by the agent and guard events (support_agent only)."""
+    calls, events = 0, Counter()
+    for m in messages:
+        if str(getattr(m, "role", "")) != "assistant":
+            continue
+        meta = (m.raw_data or {}).get("support_agent") if isinstance(m.raw_data, dict) else None
+        if meta:
+            calls += meta.get("llm_calls", 1)
+            for e in meta.get("events", []):
+                events[f"{e['type']}:{e['code']}"] += 1
+        else:
+            calls += 1
+    return calls, dict(events)
+
+
 def load_run(run: Path) -> pd.DataFrame:
     from tau2.data_model.simulation import Results
 
@@ -104,6 +120,7 @@ def load_run(run: Path) -> pd.DataFrame:
         agent_calls = [c for c in calls if str(c.requestor) == "assistant"]
         user_calls = [c for c in calls if str(c.requestor) == "user"]
         reward = sim.reward_info.reward if sim.reward_info else 0.0
+        llm_calls, guard = _agent_meta(sim.messages)
         rows.append({
             "task_id": sim.task_id,
             "trial": sim.trial,
@@ -117,6 +134,8 @@ def load_run(run: Path) -> pd.DataFrame:
             "transferred": any(c.name == TRANSFER_TOOL for c in agent_calls),
             "transfer_expected": any(a.name == TRANSFER_TOOL for a in expected),
             "action_recall": action_recall(expected, calls),
+            "agent_llm_calls": llm_calls,
+            "guard_events": guard,
             **parse_task_id(sim.task_id),
         })
     df = pd.DataFrame(rows)
@@ -213,6 +232,8 @@ def summarize(df: pd.DataFrame, seed: int = 0) -> dict:
         "mean_agent_tool_calls": float(ok.n_agent_tool_calls.mean()),
         "mean_user_tool_calls": float(ok.n_user_tool_calls.mean()),
         "mean_duration_s": float(ok.duration_s.mean()),
+        "mean_agent_llm_calls": float(ok.agent_llm_calls.mean()),
+        "guard_events_total": dict(sum((Counter(g) for g in ok.guard_events), Counter())),
         "mean_agent_cost_usd": _mean_or_none(ok.agent_cost),
         "mean_user_cost_usd": _mean_or_none(ok.user_cost),
     }
@@ -282,6 +303,9 @@ def print_summary(name: str, s: dict) -> None:
     print(f"Ended by: {s['termination']}")
     print(f"Mean tool calls  agent {s['mean_agent_tool_calls']:.1f}  user {s['mean_user_tool_calls']:.1f}"
           f"   mean duration {s['mean_duration_s']:.0f}s")
+    print(f"Agent LLM calls per conversation: {s['mean_agent_llm_calls']:.1f} (what the daily quota counts)")
+    if s["guard_events_total"]:
+        print("Guard events: " + ", ".join(f"{k} {v}" for k, v in sorted(s["guard_events_total"].items())))
     if s["mean_agent_cost_usd"] is not None:
         print(f"Mean cost per conversation  agent ${s['mean_agent_cost_usd']:.4f}"
               f"  user ${s['mean_user_cost_usd'] or 0:.4f} (list price; $0 on a free tier)")

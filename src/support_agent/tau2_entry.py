@@ -109,6 +109,9 @@ def install() -> None:
 
 def main() -> None:
     install()
+    from support_agent.tau2_agent import register
+
+    register()
     from tau2.cli import main as tau2_main
 
     sys.argv = ["tau2", *sys.argv[1:]]

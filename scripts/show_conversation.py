@@ -44,6 +44,10 @@ def print_sim(sim, task, max_chars: int) -> None:
             print(f"    <- {who} result{flag}: {short(msg.content, max_chars)}")
             continue
         label = {"assistant": "AGENT", "user": "CUSTOMER"}.get(role, role.upper())
+        meta = (msg.raw_data or {}).get("support_agent") if isinstance(getattr(msg, "raw_data", None), dict) else None
+        for e in (meta or {}).get("events", []):
+            args = f"({json.dumps(e['args'])})" if e.get("args") else ""
+            print(f"    [guard] {e['type']} {e['code']}: {e.get('tool') or ''}{args}")
         if getattr(msg, "content", None):
             print(f"{label}: {short(msg.content, max_chars)}")
         for tc in getattr(msg, "tool_calls", None) or []:

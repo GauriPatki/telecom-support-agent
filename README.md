@@ -7,8 +7,38 @@ simulated customer has their own phone tools ("toggle airplane mode", "reseat
 SIM"), so the agent has to diagnose the problem *and* guide the customer through
 the fix.
 
-**Status: Phase 0, baseline.** The LangGraph agent, guardrails, approval gate, MCP
-tools and deployment come in later phases.
+**Status: Phase 2, first LangGraph agent.** Baseline measured (built-in `llm_agent`:
+50% pass^1 on the 20-task `small` split). MCP tools, tracing and deployment come later.
+
+## The agent
+
+```
+decide ──> check ──ok──────────────> reply / tool call
+  ^          │
+  └─retry────┤ rule broken: the model sees why and chooses again
+             └─out of retries──> fallback (safe action)
+```
+
+* **decide** (the only LLM call): policy + *case notes* built from the conversation:
+  issue type, troubleshooting steps done and still to do, policy flags.
+* **check** (plain code, no LLM): guards aimed at the failures found in the baseline
+  (`docs/failure_analysis.md`):
+  * customer-phone actions can't be called as the agent's own tools;
+  * phone numbers and IDs must come from the customer or a lookup;
+  * no transfer to a human until the checklist for the issue is done, unless policy
+    requires it (SIM locked by PIN/PUK, a suspension that can't be lifted);
+  * **approval** for account-changing actions (payment request only for a bill confirmed
+    overdue, refuel at most 2 GB, no resuming a line whose contract ended). In evaluation
+    these rules approve or deny; in the live app (Phase 6) a person will.
+* Every reply records how many LLM calls it took and which guards fired, so summaries
+  report guard activity and quota use.
+
+| Agent name (`--agent`) | Case notes | Guards |
+|---|---|---|
+| `llm_agent` (tau2 baseline) | no | no |
+| `support_agent` | yes | yes |
+| `support_agent_notes_only` | yes | no |
+| `support_agent_guards_only` | no | yes |
 
 ## Setup (Windows, PowerShell)
 
@@ -42,16 +72,16 @@ uv run python scripts/run_eval.py --preset mock_offline --split small --num-task
 ollama pull qwen2.5:3b
 uv run python scripts/run_eval.py --preset ollama_debug --split small --num-tasks 1
 
-# 3. Baseline on the free tier
+# 3. Baseline and agent on the free tier
 uv run python scripts/run_eval.py --preset gemini_free --split small --name baseline_small
-uv run python scripts/run_eval.py --preset gemini_free --split train --name baseline_train
+uv run python scripts/run_eval.py --preset gemini_free --split small --agent support_agent --name agent_v1_small
 
 # Read conversations (failure analysis)
 uv run python scripts/show_conversation.py results/runs/baseline_small --failed
 
 # Summaries
 uv run python scripts/summarize.py results/runs/baseline_small
-uv run python scripts/summarize.py results/runs/baseline_train --compare results/runs/<next_run>
+uv run python scripts/summarize.py results/runs/baseline_small --compare results/runs/agent_v1_small
 ```
 
 * **Daily quota ran out mid-run?** Run the exact same command again the next day.
@@ -67,7 +97,7 @@ uv run python scripts/summarize.py results/runs/baseline_train --compare results
   environment unless a preset asks for them, and uses substring scoring so no paid
   judge model is ever called. Telecom is scored only on the final phone and account
   state, so the only LLM calls are the agent and the simulated customer.
-* **Fair comparisons.** The user simulator stays fixed (Gemini 3.5 Flash) for every
+* **Fair comparisons.** The user simulator stays fixed (Gemini 3.5 Flash-Lite) for every
   run. Only the agent changes.
 
 ## Layout
@@ -79,7 +109,11 @@ scripts/run_eval.py     runs tau2 from a preset; writes results/runs/<name>/
 scripts/summarize.py    pass^k, breakdowns, bootstrap CIs, escalation, action recall
 scripts/show_conversation.py  readable transcripts with reference fixes ticked
 src/support_agent/tau2_entry.py  free-tier pacing and retries around tau2's LLM calls
-src/support_agent/      the agent (Phase 2 onward)
+src/support_agent/graph.py      LangGraph loop: decide -> check -> retry/fallback
+src/support_agent/case_file.py  facts and checklist progress read from the conversation
+src/support_agent/guards.py     the rules checked before an action is sent
+src/support_agent/prompts.py    system prompt, case notes, correction note
+src/support_agent/tau2_agent.py registers the agent variants with tau2
 tests/                  metric tests: uv run pytest
 results/runs/<name>/    manifest.json (how the run was made) + tau2/results.json
 ```

@@ -146,7 +146,7 @@ def main() -> None:
     p.add_argument("--split", default="small", choices=SPLITS)
     p.add_argument("--domain", default="telecom", choices=DOMAINS)
     p.add_argument("--agent", default="llm_agent",
-                   help="Registered tau2 agent name (our LangGraph agent comes in Phase 2)")
+                   help="llm_agent (baseline), support_agent, support_agent_notes_only, support_agent_guards_only")
     p.add_argument("--trials", type=int, default=1)
     p.add_argument("--num-tasks", type=int, default=None)
     p.add_argument("--task-ids", nargs="+", default=None)
