@@ -46,8 +46,9 @@ STEPS: dict[str, tuple[str, str]] = {
     "mobile_data_switch": ("Mobile data switch is ON (check_network_status, toggle_data)",
                            r"network status|mobile data (is )?(switch|setting|toggle|enabled|disabled|on\b|off\b)"
                            r"|toggle_data\b|turn(ed)? (on|off) (your )?mobile data|data (enabled|disabled)"),
-    "roaming": ("Is the customer abroad? If so: line roaming enabled (enable_roaming) "
-                "and phone Data Roaming ON (toggle_roaming)", r"roaming|abroad|travel"),
+    "roaming": ("Ask whether the customer is abroad. If so: roaming enabled on their line "
+                "(enable_roaming) AND Data Roaming ON on the phone (toggle_roaming)",
+                r"abroad|travel|overseas|out of the country|outside (of )?(the|your) (country|home)"),
     "data_usage": ("Data used vs plan limit (get_data_usage + plan); over limit -> refuel (max 2GB) or change plan",
                    None),  # checked from agent tool results
     "data_saver": ("Data Saver mode (check_data_restriction_status)", r"data saver|data restriction"),
@@ -77,6 +78,11 @@ _NO_SERVICE_RE = re.compile(r"no service|no signal|no bars|can'?t (make|place|re
 _DATA_RE = re.compile(r"mobile data|\bdata\b|internet|slow|speed|brows|web ?pages?", re.I)
 _SERVICE_RE = re.compile(r"signal|calls?\b|network|\bsim\b|service", re.I)
 _LOCKED_RE = re.compile(r"\b(pin|puk)\b", re.I)
+_ABROAD_RE = re.compile(r"\b(abroad|overseas|travel(l)?ing|out of the country|on (a )?(trip|vacation))\b", re.I)
+_NOT_ABROAD_RE = re.compile(r"\b(not|n't) (abroad|travel|traveling|travelling)|\bat home\b|in the (us|u\.s\.?|united states)",
+                            re.I)
+_PHONE_ROAMING_OFF_RE = re.compile(r"data roaming[^.,;\n]{0,25}?\b(disabled|off|no)\b", re.I)
+_PHONE_RE = re.compile(r"(?:\+?1[\s.-]?)?\(?\d{3}\)?[\s.-]?\d{3}[\s.-]?\d{4}")
 
 
 @dataclass
@@ -88,6 +94,11 @@ class CaseFile:
     suspended_lines_with_ended_contract: set[str] = field(default_factory=set)
     overdue_bills: set[str] = field(default_factory=set)
     known_text: str = ""  # customer messages + tool results, for identifier checks
+    customer_phones: set[str] = field(default_factory=set)   # 10-digit numbers the customer gave
+    line_phones: dict[str, str] = field(default_factory=dict)  # line_id -> 10-digit phone (looked up)
+    customer_line: str | None = None   # the looked-up line whose number the customer gave
+    abroad: bool | None = None         # True / False once the customer has said, else None
+    phone_roaming_off: bool = False    # customer reported Data Roaming off on the phone
 
     def remaining(self) -> list[str]:
         if not self.issue_type:
@@ -150,7 +161,33 @@ def build_case_file(messages) -> CaseFile:
     cf.unliftable_suspension = bool(cf.suspended_lines_with_ended_contract)
     cf.overdue_bills = _overdue_bills(tool_results)
     cf.known_text = "\n".join(customer_texts + tool_results)
+
+    cf.customer_phones = {_last10(m) for t in customer_texts for m in _PHONE_RE.findall(t)}
+    cf.line_phones = _line_phones(tool_results)
+    matches = [lid for lid, ph in cf.line_phones.items() if ph in cf.customer_phones]
+    cf.customer_line = matches[0] if len(matches) == 1 else None
+
+    said = " ".join(customer_texts)
+    if _NOT_ABROAD_RE.search(said):
+        cf.abroad = False
+    elif _ABROAD_RE.search(said):
+        cf.abroad = True
+    cf.phone_roaming_off = bool(_PHONE_ROAMING_OFF_RE.search(said))
     return cf
+
+
+def _last10(phone: str) -> str:
+    return re.sub(r"\D", "", phone)[-10:]
+
+
+def _line_phones(results: list[str]) -> dict[str, str]:
+    out = {}
+    for rec in _records(results, "line_id"):
+        lid = re.match(r'"line_id"\s*:\s*"([^"]+)"', rec)
+        ph = re.search(r'"phone_number"\s*:\s*"([^"]+)"', rec)
+        if lid and ph:
+            out[lid.group(1)] = _last10(ph.group(1))
+    return out
 
 
 def classify_issue(customer_text: str) -> str | None:

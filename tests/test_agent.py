@@ -124,6 +124,55 @@ def test_payment_request_needs_a_confirmed_overdue_bill():
     assert v[0].code == "approval"
 
 
+# --- v2: customer's line, abroad, phone roaming --------------------------------------
+
+CUSTOMER = ('{"customer_id": "C1001", "full_name": "John Smith", "phone_number": "555-123-2002", '
+            '"line_ids": ["L1001", "L1002", "L1003"]}')
+L1001 = '{"line_id": "L1001", "phone_number": "555-123-2001", "status": "Active", "roaming_enabled": false}'
+L1002 = '{"line_id": "L1002", "phone_number": "555-123-2002", "status": "Active", "roaming_enabled": false}'
+
+
+def data_usage(line):
+    return agent(call="get_data_usage", customer_id="C1001", line_id=line)
+
+
+def test_wrong_line_is_blocked_until_the_customers_line_is_confirmed():
+    hist = [user("My data is slow. I'm John Smith, 555-123-2002"),
+            agent(call="get_customer_by_phone", phone_number="555-123-2002"), result(CUSTOMER)]
+    v = check_proposal(data_usage("L1001"), build_case_file(hist), NAMES | {"get_data_usage"})
+    assert v[0].code == "wrong_line" and "First confirm" in v[0].feedback
+    hist += [agent(call="get_details_by_id", id="L1001"), result(L1001)]
+    v = check_proposal(data_usage("L1001"), build_case_file(hist), NAMES | {"get_data_usage"})
+    assert v[0].code == "wrong_line" and "5551232001" in v[0].feedback
+    hist += [agent(call="get_details_by_id", id="L1002"), result(L1002)]
+    cf = build_case_file(hist)
+    assert cf.customer_line == "L1002"
+    assert check_proposal(data_usage("L1002"), cf, NAMES | {"get_data_usage"}) == []
+    v = check_proposal(data_usage("L1001"), cf, NAMES | {"get_data_usage"})
+    assert "Use line_id=L1002" in v[0].feedback
+
+
+def test_roaming_step_needs_the_abroad_question_not_just_the_word_roaming():
+    hist = [user("My data is slow"), user("Mobile data is enabled, data roaming is enabled")]
+    assert "roaming" not in build_case_file(hist).covered
+    hist.append(agent("Are you travelling abroad at the moment?"))
+    assert "roaming" in build_case_file(hist).covered
+
+
+def test_abroad_and_phone_roaming_off_reach_the_case_notes():
+    from support_agent.prompts import case_notes
+
+    hist = [user("My data is slow. I'm currently abroad in France."),
+            user("Mobile data enabled, data roaming is actually disabled, and Wi-Fi is off")]
+    cf = build_case_file(hist)
+    assert cf.abroad and cf.phone_roaming_off
+    notes = case_notes(cf)
+    assert "ABROAD" in notes and "toggle_roaming" in notes
+    cf2 = build_case_file([user("My data is slow"), user("No, I'm at home in the United States")])
+    assert cf2.abroad is False
+    assert not build_case_file([user("data roaming is enabled, Wi-Fi radio is off")]).phone_roaming_off
+
+
 # --- graph loop -------------------------------------------------------------------------
 
 @pytest.fixture
@@ -140,7 +189,7 @@ def scripted(monkeypatch):
 
 def test_guard_feedback_reaches_the_model_and_retry_is_used(scripted):
     script, prompts = scripted
-    script += [agent(call="get_customer_by_phone", phone_number="202-555-0186"),
+    script += [agent(call="send_payment_request", customer_id="C9999", bill_id="B1"),
                agent("Could you tell me your phone number?")]
     graph = G.build_graph("m", {}, TOOLS, "POLICY", G.AgentConfig())
     msg, _ = G.run_turn(graph, [user("My data is slow")], 0)
@@ -148,7 +197,16 @@ def test_guard_feedback_reaches_the_model_and_retry_is_used(scripted):
     assert msg.raw_data["support_agent"]["llm_calls"] == 2
     assert "<correction>" in prompts[1] and "<case_notes>" in prompts[0]
     event = msg.raw_data["support_agent"]["events"][0]
-    assert event["code"] == "made_up_id" and event["args"] == {"phone_number": "202-555-0186"}
+    assert event["code"] == "made_up_id" and event["args"]["customer_id"] == "C9999"
+
+
+def test_guessed_phone_number_becomes_a_question_without_retry(scripted):
+    script, prompts = scripted
+    script += [agent(call="get_customer_by_phone", phone_number="202-555-0186")]
+    graph = G.build_graph("m", {}, TOOLS, "POLICY", G.AgentConfig())
+    msg, _ = G.run_turn(graph, [user("My data is slow")], 0)
+    assert not msg.tool_calls and "phone number" in msg.content and len(prompts) == 1
+    assert msg.raw_data["support_agent"]["events"][-1]["code"] == "ask_for_phone_number"
 
 
 def test_phone_action_is_rewritten_without_an_extra_llm_call(scripted):
@@ -158,6 +216,14 @@ def test_phone_action_is_rewritten_without_an_extra_llm_call(scripted):
     msg, _ = G.run_turn(graph, [user("I can't send pictures")], 0)
     assert not msg.tool_calls and len(prompts) == 1
     assert "grant app permission (app_name = messaging, permission = storage)" in msg.content
+
+
+def test_account_ids_are_left_out_of_phone_instructions(scripted):
+    script, _ = scripted
+    script += [agent(call="check_network_status", line_id="L1002", customer_id="C1001")]
+    graph = G.build_graph("m", {}, TOOLS, "POLICY", G.AgentConfig())
+    msg, _ = G.run_turn(graph, [user("My data is slow")], 0)
+    assert "check network status?" in msg.content and "L1002" not in msg.content
     assert msg.raw_data["support_agent"]["events"][-1]["type"] == "rewrite"
 
 
@@ -172,7 +238,7 @@ def test_phone_action_retries_when_rewrite_is_off(scripted):
 
 def test_persistent_made_up_id_falls_back_to_asking(scripted):
     script, _ = scripted
-    script += [agent(call="get_customer_by_phone", phone_number="202-555-0186")] * 3
+    script += [agent(call="send_payment_request", customer_id="C9999", bill_id="B1")] * 3
     graph = G.build_graph("m", {}, TOOLS, "POLICY", G.AgentConfig(max_retries=2))
     msg, _ = G.run_turn(graph, [user("My data is slow")], 0)
     assert not msg.tool_calls and "phone number" in msg.content

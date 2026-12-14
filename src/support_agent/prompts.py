@@ -58,6 +58,16 @@ def case_notes(cf: CaseFile) -> str:
     allowed, why = cf.escalation_allowed()
     if allowed and (cf.sim_locked or cf.unliftable_suspension):
         flags.append(f"Escalation is required: {why}.")
+    if cf.customer_line:
+        flags.append(f"The customer's line is {cf.customer_line}: use this line_id for every line check.")
+    elif cf.customer_phones:
+        flags.append("Find the customer's line: get_details_by_id on the line IDs in the customer record, "
+                     "and use the one whose phone_number matches the number the customer gave.")
+    if cf.abroad:
+        flags.append("The customer is ABROAD: their line must have roaming enabled (check roaming_enabled; "
+                     "enable_roaming if false) AND Data Roaming must be ON on the phone (toggle_roaming if off).")
+    if cf.phone_roaming_off and cf.abroad:
+        flags.append("The customer reported Data Roaming is OFF on the phone: ask them to turn it on (toggle_roaming).")
     if cf.overdue_bills:
         flags.append(f"Overdue bills found: {', '.join(sorted(cf.overdue_bills))}.")
     return CASE_NOTES.format(

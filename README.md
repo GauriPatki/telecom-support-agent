@@ -7,8 +7,9 @@ simulated customer has their own phone tools ("toggle airplane mode", "reseat
 SIM"), so the agent has to diagnose the problem *and* guide the customer through
 the fix.
 
-**Status: Phase 2, first LangGraph agent.** Baseline measured (built-in `llm_agent`:
-50% pass^1 on the 20-task `small` split). MCP tools, tracing and deployment come later.
+**Status: Phase 2.** On the 20-task `small` practice split (1 trial): built-in `llm_agent`
+50% pass^1, LangGraph agent v1 85% (+35 points, paired 95% CI +5 to +65). Version 2 targets
+the remaining mobile-data failures. MCP tools, tracing and deployment come later.
 
 ## The agent
 
@@ -25,6 +26,8 @@ decide ──> check ──ok──────────────> reply /
   (`docs/failure_analysis.md`):
   * customer-phone actions can't be called as the agent's own tools;
   * phone numbers and IDs must come from the customer or a lookup;
+  * line checks and changes must target the customer's own line (the looked-up line whose
+    number the customer gave);
   * no transfer to a human until the checklist for the issue is done, unless policy
     requires it (SIM locked by PIN/PUK, a suspension that can't be lifted);
   * **approval** for account-changing actions (payment request only for a bill confirmed

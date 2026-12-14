@@ -5,6 +5,7 @@ Each guard targets a failure seen in the baseline runs (docs/failure_analysis.md
   unknown_tool      F1  model calls a customer-device action as if it were its own tool
   made_up_id        F4  model uses a phone number or ID nobody gave it
   early_transfer    F2/F3  model hands off to a human while troubleshooting steps remain
+  wrong_line        F8  model checks or changes a line other than the customer's
   approval          policy rules on account-changing actions (the human sign-off
                     point; in evaluation runs the rules decide, in the live app
                     a person approves)
@@ -26,6 +27,10 @@ ID_ARGS = ("phone_number", "customer_id", "line_id", "bill_id", "id")
 WRITE_ACTIONS = {"enable_roaming", "disable_roaming", "refuel_data", "resume_line",
                  "suspend_line", "send_payment_request"}
 MAX_REFUEL_GB = 2.0
+
+# Agent tools that act on one specific line: the line must be the customer's.
+LINE_ACTIONS = {"get_data_usage", "enable_roaming", "disable_roaming", "refuel_data",
+                "resume_line", "suspend_line"}
 
 
 @dataclass
@@ -69,6 +74,28 @@ def check_identifiers(call, cf: CaseFile) -> Violation | None:
                 f"`{key}={value}` has not been given by the customer or returned by a tool. "
                 "Never guess identifiers: ask the customer, or look it up from data you have."))
     return None
+
+
+def check_line(call, cf: CaseFile) -> Violation | None:
+    """Line-specific actions must target the line whose number the customer gave."""
+    if call.name not in LINE_ACTIONS:
+        return None
+    line = str((call.arguments or {}).get("line_id", ""))
+    if not cf.customer_phones or line == cf.customer_line:
+        return None
+    phones = ", ".join(sorted(cf.customer_phones))
+    if cf.customer_line:
+        return Violation("wrong_line", (
+            f"{line} is not the customer's line. The customer's number ({phones}) is on "
+            f"line {cf.customer_line}. Use line_id={cf.customer_line}."))
+    if line in cf.line_phones:
+        return Violation("wrong_line", (
+            f"{line} has phone number {cf.line_phones[line]}, not the customer's number ({phones}). "
+            "Look up the other line IDs in the customer record with get_details_by_id and use "
+            "the one whose phone_number matches."))
+    return Violation("wrong_line", (
+        f"First confirm that {line} is the customer's line: call get_details_by_id on the line IDs "
+        f"in the customer record and use the one whose phone_number is {phones}."))
 
 
 def check_transfer(call, cf: CaseFile) -> Violation | None:
@@ -120,6 +147,7 @@ def check_proposal(msg, cf: CaseFile, agent_tool_names: set[str]) -> list[Violat
         for check in (
             lambda c: check_unknown_tool(c, agent_tool_names),
             lambda c: check_identifiers(c, cf),
+            lambda c: check_line(c, cf),
             lambda c: check_transfer(c, cf),
             lambda c: check_approval(c, cf),
         ):

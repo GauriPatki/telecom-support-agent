@@ -107,8 +107,11 @@ def build_graph(llm: str, llm_args: dict, tools: list, policy: str, config: Agen
         if not state.get("feedback"):
             return "done"
         call = state["proposal"].tool_calls[0]
-        if (config.rewrite_device_calls and state.get("codes") == ["unknown_tool"]
-                and call.name in DEVICE_ACTIONS):
+        if config.rewrite_device_calls and state.get("codes") == ["unknown_tool"] \
+                and call.name in DEVICE_ACTIONS:
+            return "rewrite"
+        if config.rewrite_device_calls and state.get("codes") == ["made_up_id"] \
+                and call.name == "get_customer_by_phone":
             return "rewrite"
         return "retry" if state["attempts"] <= config.max_retries else "fallback"
 
@@ -116,6 +119,9 @@ def build_graph(llm: str, llm_args: dict, tools: list, policy: str, config: Agen
         msg: AssistantMessage = state["proposal"]
         call = msg.tool_calls[0]
         events = list(state.get("events", []))
+        if call.name == "get_customer_by_phone":
+            events.append({"type": "rewrite", "code": "ask_for_phone_number", "tool": call.name})
+            return {"proposal": _reply(msg, ASK_PHONE), "events": events}
         events.append({"type": "rewrite", "code": "device_action_to_customer", "tool": call.name})
         return {"proposal": _ask_customer(msg, call), "events": events}
 
@@ -128,8 +134,7 @@ def build_graph(llm: str, llm_args: dict, tools: list, policy: str, config: Agen
             events.append({"type": "fallback", "code": "device_action_as_question",
                            "tool": call.name})
         elif call and "made_up_id" in state.get("codes", []):
-            msg = _reply(msg, "To look up your account, could you please tell me the phone "
-                              "number of the line you're having trouble with?")
+            msg = _reply(msg, ASK_PHONE)
             events.append({"type": "fallback", "code": "ask_for_identifier", "tool": call.name})
         else:
             events.append({"type": "fallback", "code": "kept_last_proposal",
@@ -150,6 +155,13 @@ def build_graph(llm: str, llm_args: dict, tools: list, policy: str, config: Agen
     return g.compile()
 
 
+ASK_PHONE = ("I'd be glad to help. To look up your account, could you please tell me the phone "
+             "number of the line you're having trouble with?")
+# Account identifiers mean nothing on the phone itself, so they are left out of
+# instructions to the customer.
+_ACCOUNT_ARGS = {"customer_id", "line_id", "phone_number", "bill_id", "id"}
+
+
 def _reply(msg: AssistantMessage, text: str) -> AssistantMessage:
     return AssistantMessage(role="assistant", content=text, cost=msg.cost, usage=msg.usage,
                             raw_data=msg.raw_data)
@@ -158,7 +170,8 @@ def _reply(msg: AssistantMessage, text: str) -> AssistantMessage:
 def _ask_customer(msg: AssistantMessage, call) -> AssistantMessage:
     """Turn a phone-action tool call into a one-step instruction to the customer."""
     action = call.name.replace("_", " ")
-    args = ", ".join(f"{k} = {v}" for k, v in (call.arguments or {}).items())
+    args = ", ".join(f"{k} = {v}" for k, v in (call.arguments or {}).items()
+                     if k not in _ACCOUNT_ARGS)
     detail = f" ({args})" if args else ""
     return _reply(msg, f"Could you please do this on your phone: {action}{detail}? "
                        "Let me know what it shows.")
