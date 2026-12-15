@@ -150,6 +150,9 @@ def main() -> None:
     p.add_argument("--trials", type=int, default=1)
     p.add_argument("--num-tasks", type=int, default=None)
     p.add_argument("--task-ids", nargs="+", default=None)
+    p.add_argument("--task-file", type=Path, default=None,
+                   help="Text file with one task id per line (# comments allowed), "
+                        "e.g. configs/validation_tasks.txt")
     p.add_argument("--concurrency", type=int, default=1,
                    help="Parallel conversations. Keep at 1-2 on free tiers.")
     p.add_argument("--seed", type=int, default=300)
@@ -159,6 +162,10 @@ def main() -> None:
     p.add_argument("--dry-run", action="store_true", help="Print the command only")
     args = p.parse_args()
 
+    if args.task_file:
+        lines = (ROOT / args.task_file if not args.task_file.is_absolute() else args.task_file).read_text(
+            encoding="utf-8").splitlines()
+        args.task_ids = [ln.strip() for ln in lines if ln.strip() and not ln.startswith("#")]
     if args.split == "test" and not args.allow_test:
         sys.exit("The test split is for final numbers only. Add --allow-test if you mean it.")
 

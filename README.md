@@ -7,9 +7,10 @@ simulated customer has their own phone tools ("toggle airplane mode", "reseat
 SIM"), so the agent has to diagnose the problem *and* guide the customer through
 the fix.
 
-**Status: Phase 2.** On the 20-task `small` practice split (1 trial): built-in `llm_agent`
-50% pass^1, LangGraph agent v1 85% (+35 points, paired 95% CI +5 to +65). Version 2 targets
-the remaining mobile-data failures. MCP tools, tracing and deployment come later.
+**Status: Phase 2.** On the 20-task `small` practice split (1 trial, single-problem tasks):
+built-in `llm_agent` 50% pass^1, agent v1 85%, agent v2 100%. Next: a 16-task validation set
+of stacked-problem tasks (`configs/validation_tasks.txt`), then the held-out 40-task test set.
+Design decisions and results: `docs/design_log.md`.
 
 ## The agent
 
