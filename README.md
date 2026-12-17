@@ -8,8 +8,9 @@ SIM"), so the agent has to diagnose the problem *and* guide the customer through
 the fix.
 
 **Status: Phase 2.** On the 20-task `small` practice split (1 trial, single-problem tasks):
-built-in `llm_agent` 50% pass^1, agent v1 85%, agent v2 100%. Next: a 16-task validation set
-of stacked-problem tasks (`configs/validation_tasks.txt`), then the held-out 40-task test set.
+built-in `llm_agent` 50% pass^1, agent v1 85%, agent v2 100%. On 16 unseen validation tasks
+with 2-9 stacked problems: baseline 6.2%, agent v2 43.8% (+37.5 points, paired 95% CI +12.5 to
++62.5). Agent v3 adds layered checklists for stacked problems. Next: the held-out 40-task test set.
 Design decisions and results: `docs/design_log.md`.
 
 ## The agent

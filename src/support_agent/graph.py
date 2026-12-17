@@ -28,7 +28,7 @@ from langgraph.graph import END, START, StateGraph
 from tau2.data_model.message import AssistantMessage, SystemMessage
 from tau2.utils.llm_utils import generate
 
-from support_agent.case_file import DEVICE_ACTIONS, build_case_file
+from support_agent.case_file import DEVICE_ACTIONS, STEP_QUESTIONS, build_case_file
 from support_agent.guards import check_proposal
 from support_agent.prompts import case_notes, feedback_note, system_prompt
 
@@ -40,7 +40,9 @@ class AgentConfig:
     use_case_notes: bool = True
     use_guards: bool = True
     max_retries: int = 2            # extra LLM calls allowed per turn when a guard fires
-    max_blocked_transfers: int = 2  # after this many blocks, a transfer goes through
+    # After this many blocked transfers in a conversation, a transfer goes through (a safety
+    # valve so the agent can never loop). Large enough to walk a whole layered checklist.
+    max_blocked_transfers: int = 12
     rewrite_device_calls: bool = True  # phone action as tool call -> customer instruction, no retry
 
 
@@ -53,6 +55,7 @@ class TurnState(TypedDict, total=False):
     cost: float
     events: list[dict]       # what the guards did this turn (saved with the message)
     codes: list[str]         # codes of the rules the current proposal breaks
+    next_step: str           # next unchecked troubleshooting step, when a transfer is blocked
 
 
 def build_graph(llm: str, llm_args: dict, tools: list, policy: str, config: AgentConfig):
@@ -101,7 +104,8 @@ def build_graph(llm: str, llm_args: dict, tools: list, policy: str, config: Agen
             events.append({"type": "blocked", "code": v.code, "tool": call.name,
                            "args": dict(call.arguments or {})})
         return {"feedback": [v.feedback for v in kept], "blocked_transfers": blocked,
-                "events": events, "codes": [v.code for v in kept]}
+                "events": events, "codes": [v.code for v in kept],
+                "next_step": cf.next_step() or ""}
 
     def route(state: TurnState) -> str:
         if not state.get("feedback"):
@@ -113,6 +117,11 @@ def build_graph(llm: str, llm_args: dict, tools: list, policy: str, config: Agen
         if config.rewrite_device_calls and state.get("codes") == ["made_up_id"] \
                 and call.name == "get_customer_by_phone":
             return "rewrite"
+        # A blocked transfer whose next step is a question for the customer: ask it
+        # directly. In validation the model kept re-proposing the transfer instead.
+        if config.rewrite_device_calls and state.get("codes") == ["early_transfer"] \
+                and state.get("next_step") in STEP_QUESTIONS:
+            return "rewrite"
         return "retry" if state["attempts"] <= config.max_retries else "fallback"
 
     def rewrite(state: TurnState) -> TurnState:
@@ -122,6 +131,11 @@ def build_graph(llm: str, llm_args: dict, tools: list, policy: str, config: Agen
         if call.name == "get_customer_by_phone":
             events.append({"type": "rewrite", "code": "ask_for_phone_number", "tool": call.name})
             return {"proposal": _reply(msg, ASK_PHONE), "events": events}
+        if call.name == "transfer_to_human_agents":
+            step = state["next_step"]
+            events.append({"type": "rewrite", "code": "transfer_to_next_step", "tool": call.name,
+                           "step": step})
+            return {"proposal": _reply(msg, STEP_QUESTIONS[step]), "events": events}
         events.append({"type": "rewrite", "code": "device_action_to_customer", "tool": call.name})
         return {"proposal": _ask_customer(msg, call), "events": events}
 

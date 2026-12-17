@@ -68,6 +68,11 @@ def case_notes(cf: CaseFile) -> str:
                      "enable_roaming if false) AND Data Roaming must be ON on the phone (toggle_roaming if off).")
     if cf.phone_roaming_off and cf.abroad:
         flags.append("The customer reported Data Roaming is OFF on the phone: ask them to turn it on (toggle_roaming).")
+    if cf.data_exceeded:
+        used, allowance = cf.data_exceeded
+        flags.append(f"DATA LIMIT EXCEEDED on {cf.customer_line}: {used:g} GB used of {allowance:g} GB. "
+                     "Mobile data (and MMS) will not work until this is fixed: offer a data refuel "
+                     "(max 2 GB, confirm the price first) or a plan change.")
     if cf.overdue_bills:
         flags.append(f"Overdue bills found: {', '.join(sorted(cf.overdue_bills))}.")
     return CASE_NOTES.format(

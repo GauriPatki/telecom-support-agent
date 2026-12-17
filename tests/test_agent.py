@@ -271,3 +271,60 @@ def test_multiple_tool_calls_are_trimmed_to_one(scripted):
     graph = G.build_graph("m", {}, TOOLS, "POLICY", G.AgentConfig())
     msg, _ = G.run_turn(graph, [user("my data is slow, number 555-123-2002")], 0)
     assert [c.name for c in msg.tool_calls] == ["get_customer_by_phone"]
+
+
+# --- v3: layered checklists, data limit, blocked transfer -> next step ----------------
+
+L1002_OVER = ('{"line_id": "L1002", "phone_number": "555-123-2002", "status": "Active", '
+              '"plan_id": "P1002", "data_used_gb": 15.1, "data_refueling_gb": 0.0, "roaming_enabled": true}')
+PLAN_P1002 = '{"plan_id": "P1002", "name": "Premium Plan", "data_limit_gb": 15.0}'
+
+
+def mms_history():
+    return [user("I can't send MMS messages. My number is 555-123-2002"),
+            agent(call="get_customer_by_phone", phone_number="555-123-2002"), result(CUSTOMER),
+            agent(call="get_details_by_id", id="L1002"), result(L1002_OVER)]
+
+
+def test_mms_checklist_includes_service_and_data_layers():
+    cf = build_case_file(mms_history())
+    assert cf.issue_type == ISSUE_MMS
+    assert {"sim", "roaming", "data_usage", "data_saver", "vpn"} <= set(cf.remaining())
+
+
+def test_exceeded_data_limit_is_detected_and_flagged():
+    from support_agent.prompts import case_notes
+
+    hist = mms_history()
+    assert build_case_file(hist).data_exceeded is None  # plan limit not known yet
+    hist += [agent(call="get_details_by_id", id="P1002"), result(PLAN_P1002)]
+    cf = build_case_file(hist)
+    assert cf.data_exceeded == (15.1, 15.0) and "data_usage" in cf.covered
+    assert "DATA LIMIT EXCEEDED on L1002" in case_notes(cf)
+    refuelled = L1002_OVER.replace('"data_refueling_gb": 0.0', '"data_refueling_gb": 2.0')
+    hist += [agent(call="get_details_by_id", id="L1002"), result(refuelled)]
+    assert build_case_file(hist).data_exceeded is None
+
+
+def test_blocked_transfer_becomes_the_next_question_without_llm_call(scripted):
+    script, prompts = scripted
+    hist = mms_history() + [agent(call="get_details_by_id", id="P1002"), result(PLAN_P1002),
+                            user("I tried sending an MMS, it failed. Airplane mode is off."),
+                            user("SIM is active and mobile data is enabled.")]
+    script += [agent(call="transfer_to_human_agents", summary="tried everything")]
+    graph = G.build_graph("m", {}, TOOLS, "POLICY", G.AgentConfig())
+    msg, blocked = G.run_turn(graph, hist, 0)
+    assert not msg.tool_calls and "abroad" in msg.content and len(prompts) == 1
+    assert blocked == 1
+    assert msg.raw_data["support_agent"]["events"][-1]["step"] == "roaming"
+
+
+def test_blocked_transfer_with_agent_step_names_the_exact_call(scripted):
+    script, prompts = scripted
+    hist = mms_history() + [user("I tried sending an MMS, it failed. Airplane mode is off."),
+                            user("SIM is active, mobile data is enabled. I'm not abroad, I'm at home.")]
+    script += [agent(call="transfer_to_human_agents", summary="x"), agent("Let me check your data usage.")]
+    graph = G.build_graph("m", {}, TOOLS, "POLICY", G.AgentConfig())
+    msg, _ = G.run_turn(graph, hist, 0)
+    assert len(prompts) == 2
+    assert "get_data_usage(customer_id=C1001, line_id=L1002)" in prompts[1]

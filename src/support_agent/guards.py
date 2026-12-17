@@ -105,6 +105,12 @@ def check_transfer(call, cf: CaseFile) -> Violation | None:
     if allowed:
         return None
     remaining = "\n".join(f"- {STEPS[s][0]}" for s in cf.remaining())
+    nxt = cf.next_step()
+    if nxt == "data_usage" and cf.customer_id and cf.customer_line:
+        remaining += (f"\nDo this now: get_data_usage(customer_id={cf.customer_id}, "
+                      f"line_id={cf.customer_line}).")
+    elif nxt == "line_status" and cf.customer_line:
+        remaining += f"\nDo this now: get_details_by_id(id={cf.customer_line})."
     hint = f"These checks have not been done yet:\n{remaining}\n" if remaining else (
         "The issue type is not clear yet: ask the customer to describe the problem.\n")
     return Violation("early_transfer", (

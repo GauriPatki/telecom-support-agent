@@ -183,9 +183,66 @@ it, `test` would no longer be held out. Validation absorbs that development loop
 **Plan:** v2 on the validation set, then the baseline on the same 16 tasks (same customer model),
 then fix what fails on stacked problems, then the final `test` run.
 
----
+## 13. Validation results (stacked problems, unseen tasks)
 
-## Still to do
+Runs `baseline_val` and `agent_v2_val`: 16 validation tasks, 1 trial, same customer model.
+Both took two days of free quota; the simulated customer's daily quota ran out first, because
+stacked tasks need many customer actions (13.4 customer tool calls per conversation for v2).
+
+| Metric | Baseline | Agent v2 |
+|---|---|---|
+| pass^1 | 6.2% (95% CI 0–19%) | **43.8%** (95% CI 19–69%) |
+| Paired difference | | **+37.5 points** (95% CI +12.5 to +62.5); 6 tasks better, 0 worse |
+| MMS | 0/9 | 1/9 |
+| Mobile data | 0/5 | 4/5 |
+| No service | 1/2 | 2/2 |
+| Transfers when none was needed | 12 of 15 | 9 of 15 |
+| Action recall | 28.9% | **86.4%** |
+| Runs cut off by tool errors | 3 | 0 |
+| Agent LLM calls / conversation | 17.6 | 19.7 |
+
+**What this shows:**
+- The agent's gains carry over to tasks never used in development and with stacked problems.
+  This is the first evidence that is not optimistic by construction.
+- The gap between action recall (86%) and pass^1 (44%) means the agent performs most fixes but
+  misses one or two in long chains, then transfers. The task is only solved when *every* problem is.
+- MMS tasks, which stack the most problems, remain the weak spot (1 of 9).
+- Unnecessary transfers are still frequent (9 of 15). The transfer rule blocked 5 attempts, but
+  the checklist judged the work finished too early.
+
+**Working hypothesis (to confirm in the transcripts):** the checklist follows the customer's main
+complaint only. A stacked MMS task can also hide service problems (SIM not seated, airplane mode)
+and mobile-data problems (data off, limit exceeded, roaming). The manual treats these as layers:
+MMS needs mobile data, which needs service. The checklists should build on each other.
+
+## 14. Version 3: layered checklists
+
+**Evidence (5 of the 9 v2 validation failures, `failures_v2_val.txt`):**
+- **4 of 4 MMS failures missed an exceeded data limit.** The customer's line showed 15.1 GB used
+  on a 15 GB plan, in lookups the agent had already made; the reference fix was a 2 GB refuel.
+  The MMS checklist had no data-usage step, so the agent fixed SIM, APN, Wi-Fi calling and
+  permissions, saw "still can't send MMS", and transferred.
+- **2 failures never asked whether the customer was abroad,** so roaming was never fixed. The
+  case notes listed the step and the transfer rule blocked twice, but the model kept proposing a
+  transfer and the third attempt went through the safety valve.
+- In every failure the agent had done most of the fixes; it missed one layer.
+- Hypothesis from section 13 confirmed.
+
+**Changes:**
+- **Layered checklists.** Service steps (airplane, SIM, line status) are part of the mobile-data
+  checklist, and service + mobile-data steps (data switch, roaming, data usage, Data Saver, VPN,
+  network mode) are part of the MMS checklist, as in the tech-support manual.
+- **Data-limit flag.** Case notes state "DATA LIMIT EXCEEDED on <line>: X GB used of Y GB" once the
+  line's usage and its plan's limit (plus any refuel) are known.
+- **Blocked transfer -> next step.** When a transfer is blocked and the next unchecked step is a
+  question for the customer, code asks that question directly (no LLM call), instead of hoping the
+  model picks it up from feedback. When the next step uses the agent's own tools (data usage, line
+  status), the feedback names the exact call, e.g. `get_data_usage(customer_id=C1001, line_id=L1002)`.
+- **Safety valve raised** from 2 to 12 blocked transfers per conversation, enough to walk a whole
+  layered checklist; policy-required transfers (SIM locked, contract ended) are never blocked.
+
+**Caveat:** v3 was designed from validation failures, so its validation score is now optimistic
+too. The 40-task `test` split remains the only untouched measure.
 
 - v2 result on `small`; ablations (notes only, guards only, rewrite off) to show which part helped.
 - Phase 4: tracing with Arize Phoenix (local, free).

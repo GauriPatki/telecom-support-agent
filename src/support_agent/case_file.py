@@ -64,12 +64,45 @@ STEPS: dict[str, tuple[str, str]] = {
                         r"permission"),
 }
 
+# The manual treats the issues as layers: MMS needs working mobile data, which needs
+# working service. A customer who complains about MMS can have problems in every layer
+# (validation finding: 4 of 5 MMS failures missed an exceeded data limit), so each
+# checklist includes the layers beneath it.
+_SERVICE_STEPS = ["airplane", "sim", "line_status"]
+_DATA_STEPS = ["mobile_data_switch", "roaming", "data_usage", "data_saver", "vpn", "network_mode"]
 CHECKLISTS: dict[str, list[str]] = {
-    ISSUE_SERVICE: ["airplane", "sim", "line_status", "apn"],
-    ISSUE_DATA: ["airplane", "mobile_data_switch", "roaming", "data_usage", "data_saver",
-                 "vpn", "network_mode", "speed_test"],
-    ISSUE_MMS: ["can_send_mms", "airplane", "mobile_data_switch", "network_mode", "apn",
-                "wifi_calling", "app_permissions"],
+    ISSUE_SERVICE: _SERVICE_STEPS + ["apn"],
+    ISSUE_DATA: _SERVICE_STEPS + _DATA_STEPS + ["speed_test"],
+    ISSUE_MMS: ["can_send_mms"] + _SERVICE_STEPS + _DATA_STEPS + ["apn", "wifi_calling",
+                                                                   "app_permissions"],
+}
+
+# Steps the agent does with its own tools; every other step is asked of the customer.
+AGENT_STEPS = {"line_status", "data_usage"}
+
+# What to ask the customer when a transfer is blocked and this step is next. The
+# wording names the phone action so the customer knows exactly what to do.
+STEP_QUESTIONS = {
+    "airplane": "Before we go further: could you check your status bar and tell me whether "
+                "Airplane Mode is on?",
+    "sim": "Could you please check your SIM card status on your phone (check sim status) and "
+           "tell me what it shows?",
+    "mobile_data_switch": "Could you please check your network status on your phone and tell me "
+                          "whether Mobile Data is enabled?",
+    "roaming": "Are you currently travelling abroad, outside your home country?",
+    "data_saver": "Could you please check whether Data Saver mode is on (check data restriction "
+                  "status)?",
+    "vpn": "Could you please check whether a VPN is connected on your phone (check vpn status)?",
+    "network_mode": "Could you please check your network mode preference on your phone and tell "
+                    "me what it is set to?",
+    "speed_test": "Could you please run a speed test on your phone and tell me the result?",
+    "can_send_mms": "Could you please try sending an MMS (can send mms) and tell me the result?",
+    "apn": "Could you please check your APN settings on your phone and tell me the APN name and "
+           "MMSC URL?",
+    "wifi_calling": "Could you please check whether Wi-Fi Calling is on (check wifi calling "
+                    "status)?",
+    "app_permissions": "Could you please check the permissions of your messaging app (check app "
+                       "permissions, app_name = messaging) and tell me which ones it has?",
 }
 
 _MMS_RE = re.compile(r"\bmms\b|picture message|photo|pictures?\b|multimedia|\bimages?\b|video message", re.I)
@@ -99,6 +132,12 @@ class CaseFile:
     customer_line: str | None = None   # the looked-up line whose number the customer gave
     abroad: bool | None = None         # True / False once the customer has said, else None
     phone_roaming_off: bool = False    # customer reported Data Roaming off on the phone
+    customer_id: str | None = None     # from the customer record
+    data_exceeded: tuple[float, float] | None = None  # (used, allowance) on the customer's line
+
+    def next_step(self) -> str | None:
+        rem = self.remaining()
+        return rem[0] if rem else None
 
     def remaining(self) -> list[str]:
         if not self.issue_type:
@@ -173,7 +212,39 @@ def build_case_file(messages) -> CaseFile:
     elif _ABROAD_RE.search(said):
         cf.abroad = True
     cf.phone_roaming_off = bool(_PHONE_ROAMING_OFF_RE.search(said))
+
+    cid = re.search(r'"customer_id"\s*:\s*"([^"]+)"', results)
+    cf.customer_id = cid.group(1) if cid else None
+    cf.data_exceeded = _data_exceeded(tool_results, cf.customer_line)
     return cf
+
+
+def _num(rec: str, key: str) -> float | None:
+    m = re.search(rf'"{key}"\s*:\s*"?([\d.]+)', rec)
+    return float(m.group(1)) if m else None
+
+
+def _data_exceeded(results: list[str], line: str | None) -> tuple[float, float] | None:
+    """(used, allowance) if the customer's line has used more than its plan allows."""
+    if not line:
+        return None
+    used = refuel = limit = None
+    plan_id = None
+    for rec in _records(results, "line_id"):
+        if re.match(rf'"line_id"\s*:\s*"{re.escape(line)}"', rec):
+            used = _num(rec, "data_used_gb") if _num(rec, "data_used_gb") is not None else used
+            refuel = _num(rec, "data_refueling_gb") if _num(rec, "data_refueling_gb") is not None else refuel
+            limit = _num(rec, "data_limit_gb") if _num(rec, "data_limit_gb") is not None else limit
+            pm = re.search(r'"plan_id"\s*:\s*"([^"]+)"', rec)
+            plan_id = pm.group(1) if pm else plan_id
+    if limit is None and plan_id:
+        for rec in _records(results, "plan_id"):
+            if re.match(rf'"plan_id"\s*:\s*"{re.escape(plan_id)}"', rec) and "data_limit_gb" in rec:
+                limit = _num(rec, "data_limit_gb")
+    if used is None or limit is None:
+        return None
+    allowance = limit + (refuel or 0.0)
+    return (used, allowance) if used > allowance else None
 
 
 def _last10(phone: str) -> str:
