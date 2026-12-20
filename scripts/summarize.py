@@ -15,6 +15,11 @@ Usage
     python scripts/summarize.py results/runs/baseline_small
     python scripts/summarize.py results/runs/baseline_train --compare results/runs/v1_train
 
+Several runs of the same agent (for example one trial per day) can be pooled by listing them;
+their conversations are combined as extra trials of the same tasks:
+    python scripts/summarize.py results/runs/test_base_t1 results/runs/test_base_t2 \
+        --compare results/runs/test_v3_t1 results/runs/test_v3_t2
+
 The summary is also written to <run>/summary.json.
 """
 
@@ -323,26 +328,50 @@ def _ensure_utf8_mode() -> None:
         sys.exit(subprocess.call([sys.executable, "-X", "utf8", *sys.argv]))
 
 
+def load_runs(runs: list[Path]) -> pd.DataFrame:
+    """Load one run, or pool several runs of the same agent as extra trials."""
+    frames = []
+    for i, run in enumerate(runs):
+        df = load_run(run)
+        info = df.attrs.get("info", {})
+        df["trial"] = df["trial"] + 1000 * i  # keep trials distinct across pooled runs
+        df["source_run"] = Path(run).name
+        frames.append(df)
+    out = pd.concat(frames, ignore_index=True) if len(frames) > 1 else frames[0]
+    agents = {f.attrs.get("info", {}).get("agent_llm") for f in frames}
+    users = {f.attrs.get("info", {}).get("user_llm") for f in frames}
+    if len(agents) > 1 or len(users) > 1:
+        raise SystemExit(f"Refusing to pool runs with different models: agent {agents}, user {users}")
+    out.attrs["info"] = {**info, "pooled_runs": [Path(r).name for r in runs]}
+    return out
+
+
+def _label(runs: list[Path]) -> str:
+    return " + ".join(Path(r).name for r in runs)
+
+
 def main() -> None:
     p = argparse.ArgumentParser(description=__doc__,
                                 formatter_class=argparse.RawDescriptionHelpFormatter)
-    p.add_argument("run", type=Path, help="Run folder (or its results.json)")
-    p.add_argument("--compare", type=Path, default=None,
-                   help="Second run (B). Reports B minus A on shared tasks.")
+    p.add_argument("run", type=Path, nargs="+", help="Run folder(s); several are pooled as trials")
+    p.add_argument("--compare", type=Path, nargs="+", default=None,
+                   help="Second run(s) (B). Reports B minus A on shared tasks.")
     p.add_argument("--seed", type=int, default=0)
     args = p.parse_args()
 
-    df_a = load_run(args.run)
+    df_a = load_runs(args.run)
     s_a = summarize(df_a, args.seed)
-    print_summary(args.run.name, s_a)
-    out = Path(args.run) if Path(args.run).is_dir() else Path(args.run).parent
-    (out / "summary.json").write_text(json.dumps(s_a, indent=2, default=str))
+    print_summary(_label(args.run), s_a)
+    if len(args.run) == 1:
+        out = Path(args.run[0]) if Path(args.run[0]).is_dir() else Path(args.run[0]).parent
+        (out / "summary.json").write_text(json.dumps(s_a, indent=2, default=str))
 
     if args.compare:
-        df_b = load_run(args.compare)
-        print_summary(args.compare.name, summarize(df_b, args.seed))
+        df_b = load_runs(args.compare)
+        print_summary(_label(args.compare), summarize(df_b, args.seed))
         c = compare(df_a, df_b, args.seed)
-        print(f"\n=== {args.compare.name} minus {args.run.name} (paired, {c['common_tasks']} shared tasks) ===")
+        print(f"\n=== {_label(args.compare)} minus {_label(args.run)} "
+              f"(paired, {c['common_tasks']} shared tasks) ===")
         if c["common_tasks"]:
             lo, hi = c["diff_ci95"]
             print(f"pass^1: {_pct(c['pass^1_A'])} -> {_pct(c['pass^1_B'])}"
